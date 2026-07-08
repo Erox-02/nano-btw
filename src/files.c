@@ -36,6 +36,60 @@
 #ifndef HAVE_FSYNC
 # define fsync(...)  0
 #endif
+/* Create parent directories for a file path, like "mkdir -p" */
+static bool create_parent_dirs(const char *filepath)
+{
+	char *dirpath, *last_slash;
+	char *p;
+	int result = 0;
+	struct stat info;
+
+	/* Only proceed if there's a slash (we have a path) */
+	if (!strchr(filepath, '/'))
+		return true;
+
+	dirpath = copy_of(filepath);
+	last_slash = strrchr(dirpath, '/');
+
+	/* If slash is at the beginning (like /file.txt), nothing to create */
+	if (last_slash == dirpath) {
+		free(dirpath);
+		return true;
+	}
+
+	/* Cut off the filename, keep only directory path */
+	*last_slash = '\0';
+
+	/* Don't try to create "." or "/" */
+	if (strcmp(dirpath, ".") == 0 || strcmp(dirpath, "/") == 0) {
+		free(dirpath);
+		return true;
+	}
+
+	/* Walk through the path and create each directory */
+	p = dirpath;
+	while (*p && result == 0) {
+		if (p > dirpath && *p == '/') {
+			*p = '\0';
+			/* Only create if it doesn't exist */
+			if (stat(dirpath, &info) < 0) {
+				if (mkdir(dirpath, 0755) < 0 && errno != EEXIST)
+					result = -1;
+			}
+			*p = '/';
+		}
+		p++;
+	}
+
+	/* Create the final directory if it doesn't exist */
+	if (result == 0 && stat(dirpath, &info) < 0) {
+		if (mkdir(dirpath, 0755) < 0 && errno != EEXIST)
+			result = -1;
+	}
+
+	free(dirpath);
+	return (result == 0);
+}
 
 /* Add an item to the circular list of openfile structs. */
 void make_new_buffer(void)
@@ -358,19 +412,24 @@ bool has_valid_path(const char *filename)
 	if (gone)
 		statusline(ALERT, _("The working directory has disappeared"));
 	else if (stat(parentdir, &parentinfo) < 0) {
-		if (errno == ENOENT)
-			/* TRANSLATORS: Keep the next ten messages at most 76 characters. */
-			statusline(ALERT, _("Directory '%s' does not exist"), parentdir);
-		else
+		if (errno == ENOENT) {
+			/* NEW: Create the missing directory instead of just failing */
+			if (create_parent_dirs(filename)) {
+				validity = TRUE;
+				statusline(REMARK, _("Created directory: %s"), parentdir);
+			} else {
+				statusline(ALERT, _("Directory '%s' does not exist"), parentdir);
+			}
+		} else
 			statusline(ALERT, _("Path '%s': %s"), parentdir, strerror(errno));
 	} else if (!S_ISDIR(parentinfo.st_mode))
 		statusline(ALERT, _("Path '%s' is not a directory"), parentdir);
 	else if (access(parentdir, X_OK) < 0)
 		statusline(ALERT, _("Path '%s' is not accessible"), parentdir);
-#ifndef NANO_TINY
+	#ifndef NANO_TINY
 	else if (ISSET(LOCKING) && !ISSET(VIEW_MODE) && access(parentdir, W_OK) < 0)
 		statusline(MILD, _("Directory '%s' is not writable"), parentdir);
-#endif
+	#endif
 	else
 		validity = TRUE;
 
@@ -379,9 +438,6 @@ bool has_valid_path(const char *filename)
 	return validity;
 }
 
-/* This does one of three things.  If the filename is "", it just creates
- * a new empty buffer.  When the filename is not empty, it reads that file
- * into a new buffer when requested, otherwise into the existing buffer. */
 bool open_buffer(const char *filename, bool new_one)
 {
 	char *realname;
